@@ -146,6 +146,8 @@ func (ts *cloudProviderTestSuite) TestSKSNodepoolNodeGroup_IncreaseSize() {
 }
 
 func (ts *cloudProviderTestSuite) TestSKSNodepoolNodeGroup_DeleteNodes() {
+	liveSize := testInstancePoolSize + 1
+
 	ts.p.manager.client.(*exoscaleClientMock).
 		On(
 			"EvictSKSNodepoolMembers",
@@ -163,7 +165,7 @@ func (ts *cloudProviderTestSuite) TestSKSNodepoolNodeGroup_DeleteNodes() {
 		Return(&egoscale.InstancePool{
 			ID:    &testInstancePoolID,
 			Name:  &testInstancePoolName,
-			Size:  &testInstancePoolSize,
+			Size:  &liveSize,
 			State: &testInstancePoolState,
 		}, nil)
 

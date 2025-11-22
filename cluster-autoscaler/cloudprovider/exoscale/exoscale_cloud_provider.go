@@ -18,11 +18,13 @@ package exoscale
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	egoscale "k8s.io/autoscaler/cluster-autoscaler/cloudprovider/exoscale/internal/github.com/exoscale/egoscale/v2"
+	exoapi "k8s.io/autoscaler/cluster-autoscaler/cloudprovider/exoscale/internal/github.com/exoscale/egoscale/v2/api"
 	"k8s.io/client-go/informers"
 	"sigs.k8s.io/cluster-autoscaler/pkg/cloudprovider"
 	"sigs.k8s.io/cluster-autoscaler/pkg/cloudprovider/builder"
@@ -309,6 +311,10 @@ func (e *exoscaleCloudProvider) instancePoolFromNode(node *apiv1.Node) (*egoscal
 
 	instance, err := e.manager.client.GetInstance(e.manager.ctx, e.manager.zone, nodeID)
 	if err != nil {
+		// The Node object outlives its evicted instance for a few seconds.
+		if goerrors.Is(err, exoapi.ErrNotFound) {
+			return nil, errNoInstancePool
+		}
 		return nil, err
 	}
 

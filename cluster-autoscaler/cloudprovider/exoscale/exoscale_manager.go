@@ -98,11 +98,21 @@ func newManager(discoveryOpts cloudprovider.NodeGroupDiscoveryOptions) (*Manager
 		return nil, err
 	}
 
-	debugf("initializing manager with zone=%s environment=%s", zone, apiEnvironment)
+	// Check if caching should be enabled (default: true)
+	var wrappedClient exoscaleClient
+	cachingEnabled := os.Getenv("EXOSCALE_API_CACHE_ENABLED")
+	if cachingEnabled == "" || cachingEnabled == "true" || cachingEnabled == "1" {
+		// Wrap client with caching layer (jitter enabled by default)
+		wrappedClient = newExoscaleCache(client, true)
+		debugf("initializing manager with zone=%s environment=%s (caching enabled)", zone, apiEnvironment)
+	} else {
+		wrappedClient = client
+		debugf("initializing manager with zone=%s environment=%s (caching disabled)", zone, apiEnvironment)
+	}
 
 	m := &Manager{
 		ctx:           exoapi.WithEndpoint(context.Background(), exoapi.NewReqEndpoint(apiEnvironment, zone)),
-		client:        client,
+		client:        wrappedClient,
 		zone:          zone,
 		discoveryOpts: discoveryOpts,
 	}
@@ -133,6 +143,20 @@ func (m *Manager) Refresh() error {
 	}
 
 	return nil
+}
+
+// currentPoolSize reads past the cache: scaling writes an absolute size, and a cached one would
+// undo size changes made by others since it was fetched.
+func (m *Manager) currentPoolSize(instancePoolID string) (int64, error) {
+	client := m.client
+	if c, ok := client.(*exoscaleCache); ok {
+		client = c.client
+	}
+	pool, err := client.GetInstancePool(m.ctx, m.zone, instancePoolID)
+	if err != nil {
+		return 0, err
+	}
+	return *pool.Size, nil
 }
 
 func (m *Manager) computeInstanceQuota() (int, error) {

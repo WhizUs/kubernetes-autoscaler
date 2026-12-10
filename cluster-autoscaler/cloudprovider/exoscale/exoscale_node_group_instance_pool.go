@@ -24,6 +24,7 @@ import (
 
 	apiv1 "k8s.io/api/core/v1"
 	egoscale "k8s.io/autoscaler/cluster-autoscaler/cloudprovider/exoscale/internal/github.com/exoscale/egoscale/v2"
+	exoapi "k8s.io/autoscaler/cluster-autoscaler/cloudprovider/exoscale/internal/github.com/exoscale/egoscale/v2/api"
 	"sigs.k8s.io/cluster-autoscaler/pkg/cloudprovider"
 	"sigs.k8s.io/cluster-autoscaler/pkg/config"
 	"sigs.k8s.io/cluster-autoscaler/pkg/simulator/framework"
@@ -84,11 +85,15 @@ func (n *instancePoolNodeGroup) IncreaseSize(ctx context.Context, delta int) err
 		return fmt.Errorf("delta must be positive, have: %d", delta)
 	}
 
-	targetSize := *n.instancePool.Size + int64(delta)
+	currentSize, err := n.m.currentPoolSize(n.Id())
+	if err != nil {
+		return err
+	}
+	targetSize := currentSize + int64(delta)
 
 	if targetSize > int64(n.MaxSize(context.TODO())) {
 		return fmt.Errorf("size increase is too large (current: %d desired: %d max: %d)",
-			*n.instancePool.Size, targetSize, n.MaxSize(context.TODO()))
+			currentSize, targetSize, n.MaxSize(context.TODO()))
 	}
 
 	infof("scaling Instance Pool %s to size %d", *n.instancePool.ID, targetSize)
@@ -127,6 +132,16 @@ func (n *instancePoolNodeGroup) DeleteNodes(ctx context.Context, nodes []*apiv1.
 		instanceIDs[i] = toNodeID(node.Spec.ProviderID)
 	}
 
+	// TargetSize may be cached from before someone else shrank the pool, so check the minimum against the live size.
+	currentSize, err := n.m.currentPoolSize(n.Id())
+	if err != nil {
+		return err
+	}
+	if currentSize-int64(len(instanceIDs)) < int64(n.MinSize(context.TODO())) {
+		return fmt.Errorf("refusing to evict %d nodes from Instance Pool %s: size %d would drop below min %d",
+			len(instanceIDs), *n.instancePool.ID, currentSize, n.MinSize(context.TODO()))
+	}
+
 	infof("evicting Instance Pool %s members: %v", *n.instancePool.ID, instanceIDs)
 
 	if err := n.m.client.EvictInstancePoolMembers(n.m.ctx, n.m.zone, n.instancePool, instanceIDs); err != nil {
@@ -138,7 +153,7 @@ func (n *instancePoolNodeGroup) DeleteNodes(ctx context.Context, nodes []*apiv1.
 		return err
 	}
 
-	newSize := *n.instancePool.Size - int64(len(instanceIDs))
+	newSize := currentSize - int64(len(instanceIDs))
 	n.instancePool.Size = &newSize
 
 	return nil
@@ -175,14 +190,18 @@ func (n *instancePoolNodeGroup) Debug(ctx context.Context) string {
 // Other fields are optional.
 // This list should include also instances that might have not become a kubernetes node yet.
 func (n *instancePoolNodeGroup) Nodes(ctx context.Context) ([]cloudprovider.Instance, error) {
-	nodes := make([]cloudprovider.Instance, len(*n.instancePool.InstanceIDs))
-	for i, id := range *n.instancePool.InstanceIDs {
+	nodes := make([]cloudprovider.Instance, 0, len(*n.instancePool.InstanceIDs))
+	for _, id := range *n.instancePool.InstanceIDs {
 		instance, err := n.m.client.GetInstance(n.m.ctx, n.m.zone, id)
 		if err != nil {
+			// The member list can be older than an eviction; failing here aborts the whole autoscaler loop.
+			if errors.Is(err, exoapi.ErrNotFound) {
+				continue
+			}
 			errorf("unable to retrieve Compute instance %s: %v", id, err)
 			return nil, err
 		}
-		nodes[i] = toInstance(instance)
+		nodes = append(nodes, toInstance(instance))
 	}
 
 	return nodes, nil
